@@ -78,7 +78,10 @@ dialog shows the exact JSON:
    "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag", "x-amz-meta-mtime"] }]
 ```
 
-**Google Drive** needs a Google OAuth client ID, since Google only lets registered apps use
+**Google Drive** is one click (*Authorize Google Drive*) when the site was built with a Google
+client ID. That is a one-time step for whoever hosts it, described in `.env`: the ID goes into
+that file, is not a secret, and only works from the addresses registered for it. Without one,
+each user needs a client ID of their own, since Google only lets registered apps use
 Drive: Google Cloud console → enable the Drive API → OAuth client ID of type *Web application*
 with `https://your.host/oauth.html` as authorised redirect URI and `https://your.host` as
 JavaScript origin. Each user can paste their own client ID, or the host can bake one in at
@@ -99,7 +102,7 @@ project.
 
 | | |
 |---|---|
-| `V` `H` `R` `O` `L` `P` `T` `X` `S` | move, hand, rectangle, ellipse, line, pen, text, connector, slice |
+| `V` `H` `R` `O` `L` `P` `T` `X` `B` `S` | move, hand, rectangle, ellipse, line, pen, text, connector, diagram box, slice |
 | drag / `Shift` / `Alt` | move · constrain axis or proportions · duplicate, or resize from center |
 | `Ctrl` while dragging | no snapping |
 | `Alt` + hover | distances from the selection to the layer under the cursor |
@@ -107,7 +110,9 @@ project.
 | `Tab` / `Shift+Tab`, `Shift+Enter` | next / previous sibling · select the parent group |
 | `Enter` / double-click | edit points (or text) · `Esc` leaves |
 | in point editing | its own toolbar: move, pen, bend. Drag points, handles and segments; drag the dot in the middle of a segment to pull out a new point; with the pen, click any point to branch off it; hold `Ctrl` (or use the bend tool) to drag a segment or point into a curve; `Alt` breaks handle symmetry; `Del` removes points. The panel and right-click menu have curve / straight, mirroring, add, cut, join and open / close |
-| connector tool (`X`) | drag from one layer to another: the arrow stays attached and re-routes with rounded bends when either moves. Drop on a side dot to pin that side, hold `Ctrl` for a free end. A selected connector has two end handles to re-attach it; the panel sets elbow / straight / curved, the bend radius and the arrowheads (also available for any open line). Group a box with its label (`Ctrl+G`) to move and connect them as one |
+| connector tool (`X`) | drag from one layer to another: the arrow stays attached and re-routes with rounded bends when either moves, keeping a small gap to the layers. Drop an end in the middle of a layer and it picks the side itself; drop it near the border and it holds on at exactly that spot of that side. Hold `Ctrl` for a free end. A selected connector has two end handles to re-attach it |
+| leading a connector around things | drag any straight run of the line (or the grip in its middle) to shift it sideways; the runs stay where you put them while the layers move, and scale along when you resize the diagram. *Reset route* in the panel lets the line find its own way again. The panel also sets elbow / straight / curved, the bend radius, the gap and the arrowheads (those also for any open line). The raw points are out of the way: `Enter` if you ever need them |
+| diagram box (`B`) | a rounded box you type into: drag or click, type, `Esc`. Double-click to edit the text. It is one layer, so it resizes without stretching the text (the box grows when the text needs more room) and takes connectors. *Text inside* in the panel sets font, size, colour and alignment and can put an icon (a logo, say) into any corner. *Add text inside* does the same for any rectangle, ellipse, polygon or star |
 | double-click an image | crop it: the blue handles cut the picture (it stays where it is), dragging the picture moves it behind the frame, its round corner handles scale it. `Enter` / `Esc` or a click outside finishes. `Enter` on an image still edits its outline as a vector |
 | slice tool (`S`) | draw a frame over any part of the page. Select it and export: the file is exactly what the page shows inside the frame, whatever layers that is. A slice is never part of an export itself |
 | dots inside a rectangle's corners | corner radius (`Alt`: one corner) |
@@ -142,7 +147,7 @@ nix develop -c npm test         # unit tests; the sync tests run against a real 
 ```
 
 Browser tests drive the real app (see the header of each file in `test/e2e/`): `smoke.mjs`
-(editing, import / export, storage), `diagram.mjs` (connectors), `fonts.mjs` (bundled and variable fonts), `crop.mjs`, `slice.mjs` (also the export preview), `eyedropper.mjs`, `folder.mjs` (folder storage on Chromium), `sync-s3.mjs`
+(editing, import / export, storage), `diagram.mjs` (connectors), `fonts.mjs` (bundled and variable fonts), `box.mjs` (diagram boxes), `crop.mjs`, `slice.mjs` (also the export preview), `eyedropper.mjs`, `folder.mjs` (folder storage on Chromium), `sync-s3.mjs`
 (two browsers syncing through a real S3 server).
 
 Layout: `src/core` (document model, geometry, SVG rendering; no DOM), `src/editor` (state and

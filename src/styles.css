@@ -51,7 +51,7 @@ kbd { background: var(--panel-2); border-radius: 4px; padding: 1px 5px; white-sp
 }
 .tool-group { display: flex; gap: 2px; padding: 0 5px; border-right: 1px solid var(--line); align-items: center; }
 .tool-group:last-child { border-right: 0; }
-.toolbar .icon-btn { width: 34px; height: 34px; border-radius: 9px; }
+.toolbar .icon-btn { width: 32px; height: 34px; border-radius: 9px; }
 .toolbar .icon-btn svg { width: 20px; height: 20px; }
 .toolbar .txt-icon { font-size: 18px; }
 .zoom { background: none; border: 0; min-width: 48px; height: 34px; border-radius: 9px; color: var(--dim); flex: none; }
@@ -133,6 +133,8 @@ kbd { background: var(--panel-2); border-radius: 4px; padding: 1px 5px; white-sp
 .twisty.open svg { transform: rotate(90deg); }
 .layer-icon { color: var(--dim); display: grid; place-items: center; flex: none; }
 .layer-icon svg { width: 13px; height: 13px; }
+.layer-icon svg.layer-thumb { width: 17px; height: 17px; overflow: visible; }
+.layer-icon { width: 18px; }
 .layer-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .layer-actions { display: flex; flex: none; }
 .layer-actions .icon-btn { width: 20px; height: 20px; visibility: hidden; color: var(--dim); }
@@ -193,6 +195,8 @@ kbd { background: var(--panel-2); border-radius: 4px; padding: 1px 5px; white-sp
 .export-preview-box img { max-width: 100%; max-height: 100%; display: block; }
 .export-preview-box .hint { background: rgba(0, 0, 0, .6); color: #fff; padding: 3px 8px; border-radius: 4px; }
 .export-preview-size { padding-top: 5px; text-align: center; }
+.label-editor { outline: 1px dashed var(--accent); outline-offset: 3px; }
+.label-editor::placeholder { color: inherit; opacity: .35; }
 .legal { margin: 14px 12px; color: var(--dim); font-size: 11px; line-height: 1.5; }
 .legal a { color: inherit; }
 .shortcuts div { display: flex; justify-content: space-between; gap: 8px; }

@@ -42,6 +42,7 @@
             ./tsconfig.json
             ./vite.config.ts
             ./index.html
+            ./.env
             ./public
             ./scripts
             ./src

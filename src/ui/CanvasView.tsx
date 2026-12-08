@@ -6,7 +6,9 @@ import { worldMatrix } from '../core/bounds.ts';
 import { setNode } from '../core/ops.ts';
 import { hex } from '../core/render.ts';
 import { cssFont, layoutText } from '../core/text.ts';
+import { hasLabel, labelLayout } from '../core/label.ts';
 import { altDown, gradientEdit } from '../editor/extras.ts';
+import { endLabelEdit, labelEdit, typeLabel } from '../editor/label.ts';
 import { fontsVersion } from '../editor/fonts.ts';
 import { attach, endTextEdit, zoomToFit } from '../editor/interact.ts';
 import { drawOverlay } from '../editor/overlay.ts';
@@ -55,6 +57,38 @@ function TextEditor() {
   );
 }
 
+/** Textarea laid over the label of the box being typed in. */
+function LabelEditor() {
+  const id = labelEdit.value;
+  const ref = useRef<HTMLTextAreaElement>(null);
+  void fontsVersion.value;
+  const n = id ? doc.value.nodes[id] : undefined;
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.select();
+  }, [id]);
+  if (!hasLabel(n)) return null;
+  const v = view.value, l = n.label, lay = labelLayout(n), text = layoutText(lay.text);
+  const M = mul([v.zoom, 0, 0, v.zoom, v.x, v.y], worldMatrix(doc.value, n.id));
+  return (
+    <textarea
+      ref={ref} class="text-editor label-editor" spellcheck={false} value={l.text} wrap="soft" placeholder="Type…"
+      style={{
+        transform: `matrix(${M.join(',')}) translate(${lay.x}px,${lay.y}px)`,
+        width: `${lay.text.w}px`, height: `${text.h}px`,
+        font: cssFont(l.font, l.size), lineHeight: `${text.lineHeight}px`, textAlign: l.align,
+        color: cssColor(l.color, 1), caretColor: hex(l.color), whiteSpace: 'pre-wrap',
+      }}
+      onInput={e => typeLabel(n.id, e.currentTarget.value)}
+      onKeyDown={e => { if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) { e.preventDefault(); endLabelEdit(); } e.stopPropagation(); }}
+      onBlur={() => { if (labelEdit.value === n.id) endLabelEdit(); }}
+      onPointerDown={e => e.stopPropagation()}
+    />
+  );
+}
+
 export function CanvasView() {
   const host = useRef<HTMLDivElement>(null);
   const root = useRef<SVGGElement>(null);
@@ -69,7 +103,7 @@ export function CanvasView() {
     let sceneDirty = false, overlayDirty = false, raf = 0, fitPending = false;
     const frame = () => {
       raf = 0;
-      if (sceneDirty) { sceneDirty = false; scene.sync(doc.value, pageId.value); scene.setHidden(textEdit.value); }
+      if (sceneDirty) { sceneDirty = false; scene.setLabelHidden(labelEdit.value); scene.sync(doc.value, pageId.value); scene.setHidden(textEdit.value); }
       if (fitPending && el.clientWidth > 0) { fitPending = false; zoomToFit(); }
       if (overlayDirty) { overlayDirty = false; drawOverlay(cv); }
     };
@@ -80,7 +114,7 @@ export function CanvasView() {
       // images that arrived after the document (sync): their URLs only exist now
       effect(() => { void assetsVersion.value; scene.reset(); sceneDirty = true; schedule(); }),
       effect(() => { void pageId.value; fitPending = true; schedule(); }),
-      effect(() => { void doc.value; void pageId.value; void fontsVersion.value; void textEdit.value; sceneDirty = true; overlayDirty = true; schedule(); }),
+      effect(() => { void doc.value; void pageId.value; void fontsVersion.value; void textEdit.value; void labelEdit.value; sceneDirty = true; overlayDirty = true; schedule(); }),
       effect(() => { const v = view.value; g.setAttribute('transform', `translate(${v.x} ${v.y}) scale(${v.zoom})`); overlayDirty = true; schedule(); }),
       effect(() => { void overlayTick.value; void selection.value; void hover.value; void pathEdit.value; void tool.value; void altDown.value; void gradientEdit.value; overlayDirty = true; schedule(); }),
       effect(() => { el.style.background = cssColor(page.value.background); }),
@@ -103,6 +137,7 @@ export function CanvasView() {
       <svg class="scene" xmlns="http://www.w3.org/2000/svg"><g ref={root} /></svg>
       <canvas ref={canvas} class="overlay" />
       <TextEditor />
+      <LabelEditor />
     </div>
   );
 }

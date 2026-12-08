@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { Node } from '../core/model.ts';
+import type { Doc, Mat, Node, SubPath } from '../core/model.ts';
+import { mul } from '../core/geom.ts';
+import { nodeSubpaths, subpathsBounds, subpathsToD, transformSubpaths } from '../core/path.ts';
 import { childrenOf } from '../core/model.ts';
 import { isAncestor, reparent, setNode, setPage, sortByOrder, topMost } from '../core/ops.ts';
 import { addPage, deletePage, switchPage } from '../editor/actions.ts';
@@ -10,11 +12,75 @@ import { IconButton, icons } from './controls.tsx';
 
 // Project header, pages and the layer tree.
 
+// A small silhouette of the layer itself, so a list of twenty "Vector" and "Rectangle" rows can
+// be told apart at a glance. Text, images, masks and slices keep their symbol.
+
+interface Shape { d: string; box: string; filled: boolean }
+const leafShapes = new WeakMap<Node, Shape | null>();
+let groupShapes = new WeakMap<Doc, Map<string, Shape | null>>();
+const MAX_LEAVES = 60;
+
+function shapeOf(sps: SubPath[], filled: boolean): Shape | null {
+  const b = subpathsBounds(sps);
+  if (!b || !(b.w > 0 || b.h > 0)) return null;
+  // square view box around the shape, with room for the outline
+  const s = Math.max(b.w, b.h, 1e-6), pad = s * 0.08;
+  const x = b.x - (s - b.w) / 2 - pad, y = b.y - (s - b.h) / 2 - pad, k = s + pad * 2;
+  const digits = Math.max(0, Math.min(4, 2 - Math.floor(Math.log10(s))));
+  return { d: subpathsToD(sps, digits), box: `${x} ${y} ${k} ${k}`, filled };
+}
+
+function leafShape(n: Node): Shape | null {
+  if (n.type === 'group' || n.type === 'text') return null;
+  let s = leafShapes.get(n);
+  if (s === undefined) {
+    const sps = nodeSubpaths(n);
+    s = shapeOf(sps, n.fills.some(p => p.visible) && sps.some(sp => sp.closed));
+    leafShapes.set(n, s);
+  }
+  return s;
+}
+
+/** everything inside a group, in the group's own coordinates */
+function groupShape(d: Doc, g: Node): Shape | null {
+  let byDoc = groupShapes.get(d);
+  if (!byDoc) groupShapes.set(d, byDoc = new Map());
+  if (byDoc.has(g.id)) return byDoc.get(g.id)!;
+  const all: SubPath[] = [];
+  let left = MAX_LEAVES, filled = false;
+  const walk = (id: string, M: Mat | null) => {
+    const n = d.nodes[id];
+    if (!n || !n.visible || left <= 0) return;
+    const T = M ? mul(M, n.transform) : n.transform;
+    if (n.type === 'group') { for (const c of n.children) walk(c, T); return; }
+    if (n.type === 'text' || (n.type === 'rect' && n.slice)) return;
+    left--;
+    const sps = nodeSubpaths(n);
+    filled ||= n.fills.some(p => p.visible) && sps.some(sp => sp.closed);
+    all.push(...transformSubpaths(sps, T));
+  };
+  if (g.type === 'group') for (const c of g.children) walk(c, null);
+  const s = all.length ? shapeOf(all, filled) : null;
+  byDoc.set(g.id, s);
+  return s;
+}
+
+function thumb(d: Doc, n: Node) {
+  if (n.mask || n.type === 'text' || (n.type === 'rect' && (n.slice || n.fills.some(f => f.type === 'image')))) return null;
+  const s = n.type === 'group' ? groupShape(d, n) : leafShape(n);
+  if (!s) return null;
+  return (
+    <svg class="layer-thumb" viewBox={s.box} aria-hidden="true">
+      <path d={s.d} fill={s.filled ? 'currentColor' : 'none'} fill-opacity="0.38" fill-rule="evenodd" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
 function typeIcon(n: Node) {
   if (n.mask) return icons.mask;
   switch (n.type) {
     case 'group': return icons.group;
-    case 'rect': return n.slice ? icons.slice : n.fills.some(f => f.type === 'image') ? icons.image : icons.rect;
+    case 'rect': return n.slice ? icons.slice : n.label ? icons.box : n.fills.some(f => f.type === 'image') ? icons.image : icons.rect;
     case 'ellipse': return icons.ellipse;
     case 'polygon': return icons.polygon;
     case 'star': return icons.star;
@@ -123,7 +189,7 @@ function Layers() {
           {n.type === 'group'
             ? <button type="button" class={`twisty ${open.has(n.id) ? 'open' : ''}`} aria-label="Expand" onClick={e => { e.stopPropagation(); const s = new Set(open); if (s.has(n.id)) s.delete(n.id); else s.add(n.id); setOpen(s); }}>{icons.chevron}</button>
             : <span class="twisty" />}
-          <span class="layer-icon">{typeIcon(n)}</span>
+          <span class="layer-icon">{thumb(doc.value, n) ?? typeIcon(n)}</span>
           {renaming === n.id
             ? <InlineEdit value={n.name} onDone={v => { setRenaming(null); if (v && v !== n.name) update(cur => setNode(cur, n.id, { name: v })); }} />
             : <span class="layer-name">{n.name}</span>}

@@ -2,7 +2,7 @@ import type { Doc, Mat, Node, SubPath, Vec } from '../core/model.ts';
 import { apply, mul } from '../core/geom.ts';
 import { localBounds, worldBounds, worldMatrix } from '../core/bounds.ts';
 import { SIDES, sideAnchor } from '../core/connector.ts';
-import { connectorEnds } from './connect.ts';
+import { connectorEnds, connectorRuns } from './connect.ts';
 import { cropGrips, cropState } from './crop.ts';
 import { gradientLine, measurements, radiusDots } from './handles.ts';
 import { nodeSubpaths, segmentsOf } from '../core/path.ts';
@@ -109,6 +109,14 @@ export function drawOverlay(canvas: HTMLCanvasElement) {
     if (ends) {
       // a connector shows its line and two end handles instead of a resize box
       outline(ends.node, 1);
+      // a grip in the middle of every run that is long enough to hold one: drag it to shift the run
+      for (const r of connectorRuns()) {
+        if (Math.hypot(r.b.x - r.a.x, r.b.y - r.a.y) < 30) continue;
+        const mx = (r.a.x + r.b.x) / 2, my = (r.a.y + r.b.y) / 2, w = r.o === 'h' ? 14 : 6, hh = r.o === 'h' ? 6 : 14;
+        c.beginPath(); c.roundRect(mx - w / 2, my - hh / 2, w, hh, 3);
+        c.fillStyle = '#fff'; c.fill();
+        c.strokeStyle = ACCENT; c.lineWidth = 1.5; c.stroke();
+      }
       for (const k of ['from', 'to'] as const) {
         const p = ends[k], attached = !!ends.node.connector[k];
         c.beginPath(); c.arc(p.x, p.y, 5, 0, Math.PI * 2);
@@ -201,10 +209,17 @@ export function drawOverlay(canvas: HTMLCanvasElement) {
     c.strokeStyle = ACCENT; c.lineWidth = 2;
     c.strokeRect(q.x, q.y, b.w * v.zoom, b.h * v.zoom);
     for (const sd of SIDES) {
-      const p = scr(sideAnchor(b, sd)), on = ov.connect.side === sd;
-      c.beginPath(); c.arc(p.x, p.y, on ? 6 : 4, 0, Math.PI * 2);
-      c.fillStyle = on ? ACCENT : '#fff'; c.fill();
-      c.strokeStyle = on ? '#fff' : ACCENT; c.lineWidth = 1.5; c.stroke();
+      const p = scr(sideAnchor(b, sd));
+      c.beginPath(); c.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      c.fillStyle = '#fff'; c.fill();
+      c.strokeStyle = ACCENT; c.lineWidth = 1.5; c.stroke();
+    }
+    if (ov.connect.side !== 'auto') {
+      // the exact spot the end will hold on to
+      const p = scr(sideAnchor(b, ov.connect.side, ov.connect.at ?? 0.5));
+      c.beginPath(); c.arc(p.x, p.y, 6, 0, Math.PI * 2);
+      c.fillStyle = ACCENT; c.fill();
+      c.strokeStyle = '#fff'; c.lineWidth = 1.5; c.stroke();
     }
   }
 

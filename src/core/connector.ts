@@ -1,5 +1,6 @@
-import type { ArrowCap, Box, ConnectorEnd, Doc, Node, PathNode, PathPoint, Side, SubPath, Vec } from './model.ts';
-import { apply, expandBox, invert } from './geom.ts';
+import type { ArrowCap, Box, ConnectorEnd, ConnectorRoute, Doc, Mat, Node, PathNode, PathPoint, Side, SubPath, Vec } from './model.ts';
+import { CONNECTOR_GAP } from './model.ts';
+import { apply, expandBox, invert, mul } from './geom.ts';
 import { worldBounds, worldMatrix } from './bounds.ts';
 import { normalizePath } from './ops.ts';
 import { transformSubpaths } from './path.ts';
@@ -16,13 +17,14 @@ const DIR: Record<Side, Vec> = { top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bo
 export const isConnector = (n: Node | undefined | null): n is PathNode & { connector: NonNullable<PathNode['connector']> } =>
   !!n && n.type === 'path' && !!n.connector;
 
-/** the point on a bounding box where connectors attached to `side` start */
-export function sideAnchor(b: Box, side: Side): Vec {
+/** the point on a bounding box where a connector attached to `side` starts (`at`: 0..1 along
+ *  the side from its left / top end) */
+export function sideAnchor(b: Box, side: Side, at = 0.5): Vec {
   switch (side) {
-    case 'top': return { x: b.x + b.w / 2, y: b.y };
-    case 'right': return { x: b.x + b.w, y: b.y + b.h / 2 };
-    case 'bottom': return { x: b.x + b.w / 2, y: b.y + b.h };
-    case 'left': return { x: b.x, y: b.y + b.h / 2 };
+    case 'top': return { x: b.x + b.w * at, y: b.y };
+    case 'right': return { x: b.x + b.w, y: b.y + b.h * at };
+    case 'bottom': return { x: b.x + b.w * at, y: b.y + b.h };
+    case 'left': return { x: b.x, y: b.y + b.h * at };
   }
 }
 
@@ -121,8 +123,54 @@ export function elbowRoute(a: Vec, da: Vec | null, boxA: Box | null, b: Vec, db:
   return simplifyPolyline([a, ...mid, b]);
 }
 
+// ---------------------------------------------------------------- routes placed by hand
+
+const horizontal = (d: Vec) => Math.abs(d.x) >= Math.abs(d.y);
+const orientOf = (r: ConnectorRoute, i: number): 'h' | 'v' => ((r.first === 'h') === (i % 2 === 0) ? 'h' : 'v');
+
+/** corner points of a hand-placed route from a to b (runs of length zero are kept, so run i
+ *  always lies between points i and i + 1) */
+export function manualPoints(a: Vec, b: Vec, r: ConnectorRoute): Vec[] {
+  const n = r.c.length + 2;
+  const coord = (i: number) => (i === 0 ? (orientOf(r, 0) === 'h' ? a.y : a.x) : i === n - 1 ? (orientOf(r, i) === 'h' ? b.y : b.x) : r.c[i - 1]);
+  const out: Vec[] = [a];
+  for (let i = 1; i < n; i++) out.push(orientOf(r, i - 1) === 'h' ? { x: coord(i), y: coord(i - 1) } : { x: coord(i - 1), y: coord(i) });
+  out.push(b);
+  return out;
+}
+
+/** the hand-placed form of a right-angled polyline (null when it has a slanted or doubled run) */
+export function routeOf(pts: Vec[]): ConnectorRoute | null {
+  if (pts.length < 3) return null;
+  const o: ('h' | 'v')[] = [];
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const dx = Math.abs(pts[i + 1].x - pts[i].x), dy = Math.abs(pts[i + 1].y - pts[i].y);
+    if (dx > 1e-6 && dy > 1e-6) return null;
+    o.push(dy <= 1e-6 ? 'h' : 'v');
+  }
+  for (let i = 1; i < o.length; i++) if (o[i] === o[i - 1]) return null;
+  return { first: o[0], c: o.slice(1, -1).map((k, i) => (k === 'h' ? pts[i + 1].y : pts[i + 1].x)) };
+}
+
+/** the same route walked from the other end */
+export function reverseRoute(r: ConnectorRoute): ConnectorRoute {
+  return { first: orientOf(r, r.c.length + 1), c: r.c.slice().reverse() };
+}
+
+/** Does the route fit ends that leave their layers in these directions? (A run next to an
+ *  attached end has to leave it at a right angle to the side.) */
+function routeFits(r: ConnectorRoute, da: Vec | null, db: Vec | null): boolean {
+  const first = r.first, last = orientOf(r, r.c.length + 1);
+  return (!da || (horizontal(da) ? 'h' : 'v') === first) && (!db || (horizontal(db) ? 'h' : 'v') === last);
+}
+
+const axisAligned = (m: Mat) => Math.abs(m[1]) < 1e-9 && Math.abs(m[2]) < 1e-9 && Math.abs(m[0]) > 1e-9 && Math.abs(m[3]) > 1e-9;
+const isIdentity = (m: Mat) => near(m[0], 1) && near(m[1], 0) && near(m[2], 0) && near(m[3], 1) && near(m[4], 0) && near(m[5], 0);
+/** a route seen through a scale + shift */
+const mapRoute = (r: ConnectorRoute, m: Mat): ConnectorRoute => ({ first: r.first, c: r.c.map((v, i) => (orientOf(r, i + 1) === 'h' ? m[3] * v + m[5] : m[0] * v + m[4])) });
+
 /** drop repeated points and points in the middle of a straight run */
-function simplifyPolyline(pts: Vec[]): Vec[] {
+export function simplifyPolyline(pts: Vec[]): Vec[] {
   const out: Vec[] = [];
   for (const p of pts) {
     const l = out[out.length - 1];
@@ -159,7 +207,61 @@ export function roundedPolyline(pts: Vec[], radius: number): PathPoint[] {
 
 // ---------------------------------------------------------------- keeping connectors attached
 
-interface End { p: Vec; dir: Vec | null; box: Box | null }
+export interface End { p: Vec; dir: Vec | null; box: Box | null; side: Side | null }
+
+/** Where the two ends of a connector are right now (page space): the point the line starts at
+ *  (already `gap` away from the layer), the direction it leaves in, the layer's box and side. */
+export function connectorEndsOf(doc: Doc, n: PathNode): { A: End; B: End; from: ConnectorEnd | null; to: ConnectorEnd | null } | null {
+  const c = n.connector, sp = n.subpaths[0];
+  if (!c || !sp || sp.pts.length < 2) return null;
+  const W = worldMatrix(doc, n.id);
+  const freeA = apply(W, sp.pts[0]), freeB = apply(W, sp.pts[sp.pts.length - 1]);
+  const boxA = attachable(doc, n, c.from), boxB = attachable(doc, n, c.to);
+  const from = boxA ? c.from : null, to = boxB ? c.to : null;
+  const gap = Math.max(0, c.gap ?? CONNECTOR_GAP);
+  const point = (p: Vec): Box => ({ x: p.x, y: p.y, w: 0, h: 0 });
+  const resolve = (e: ConnectorEnd | null, box: Box | null, free: Vec, other: Box): End => {
+    if (!e || !box) return { p: free, dir: null, box: null, side: null };
+    if (e.side === 'auto' && c.kind === 'straight') return { p: borderPoint(box, { x: other.x + other.w / 2, y: other.y + other.h / 2 }), dir: null, box, side: null };
+    const side = e.side === 'auto' ? facingSide(box, other) : e.side;
+    const p = sideAnchor(box, side, e.side === 'auto' ? 0.5 : Math.min(1, Math.max(0, e.at ?? 0.5))), d = DIR[side];
+    return { p: c.kind === 'straight' ? p : { x: p.x + d.x * gap, y: p.y + d.y * gap }, dir: d, box, side };
+  };
+  const A = resolve(from, boxA, freeA, boxB ?? point(freeB));
+  const B = resolve(to, boxB, freeB, boxA ?? point(freeA));
+  if (c.kind === 'straight' && gap > 0) {
+    // a straight line keeps its distance along its own direction
+    const dx = B.p.x - A.p.x, dy = B.p.y - A.p.y, l = Math.hypot(dx, dy);
+    const k = (A.box ? gap : 0) + (B.box ? gap : 0);
+    if (l > k + 1) {
+      if (A.box) A.p = { x: A.p.x + (dx / l) * gap, y: A.p.y + (dy / l) * gap };
+      if (B.box) B.p = { x: B.p.x - (dx / l) * gap, y: B.p.y - (dy / l) * gap };
+    }
+  }
+  return { A, B, from, to };
+}
+
+/** the corner points of an elbow connector as it is drawn now (page space), by hand or automatic */
+export function elbowPoints(doc: Doc, n: PathNode): { pts: Vec[]; route: ConnectorRoute | null } | null {
+  const e = connectorEndsOf(doc, n), c = n.connector;
+  if (!e || !c || c.kind !== 'elbow') return null;
+  const route = worldRoute(doc, n, e.A.dir, e.B.dir);
+  return { pts: route ? manualPoints(e.A.p, e.B.p, route) : elbowRoute(e.A.p, e.A.dir, e.A.box, e.B.p, e.B.dir, e.B.box), route };
+}
+
+/** a page-space route in the coordinates of the connector node, ready to be stored on it */
+export function storedRoute(doc: Doc, n: PathNode, world: ConnectorRoute): ConnectorRoute | undefined {
+  const W = worldMatrix(doc, n.id);
+  return axisAligned(W) ? mapRoute(world, invert(W)) : undefined;
+}
+
+/** the hand-placed route in page space, when there is one and it is usable */
+function worldRoute(doc: Doc, n: PathNode, da: Vec | null, db: Vec | null): ConnectorRoute | null {
+  const r = n.connector?.route;
+  if (!r) return null;
+  const W = worldMatrix(doc, n.id);
+  return axisAligned(W) && routeFits(r, da, db) ? mapRoute(r, W) : null;
+}
 
 function attachable(doc: Doc, self: PathNode, e: ConnectorEnd | null): Box | null {
   const t = e && doc.nodes[e.node];
@@ -173,19 +275,12 @@ function routed(doc: Doc, n: PathNode): PathNode {
   const c = n.connector!;
   const sp = n.subpaths[0];
   if (!sp || sp.pts.length < 2) return n;
-  const W = worldMatrix(doc, n.id);
-  const freeA = apply(W, sp.pts[0]), freeB = apply(W, sp.pts[sp.pts.length - 1]);
-  const boxA = attachable(doc, n, c.from), boxB = attachable(doc, n, c.to);
-  const from = boxA ? c.from : null, to = boxB ? c.to : null;
-  const point = (p: Vec): Box => ({ x: p.x, y: p.y, w: 0, h: 0 });
-  const resolve = (e: ConnectorEnd | null, box: Box | null, free: Vec, other: Box): End => {
-    if (!e || !box) return { p: free, dir: null, box: null };
-    if (e.side === 'auto' && c.kind === 'straight') return { p: borderPoint(box, { x: other.x + other.w / 2, y: other.y + other.h / 2 }), dir: null, box };
-    const side = e.side === 'auto' ? facingSide(box, other) : e.side;
-    return { p: sideAnchor(box, side), dir: DIR[side], box };
-  };
-  const A = resolve(from, boxA, freeA, boxB ?? point(freeB));
-  const B = resolve(to, boxB, freeB, boxA ?? point(freeA));
+  const ends = connectorEndsOf(doc, n);
+  if (!ends) return n;
+  const { A, B, from, to } = ends;
+  const Wp = worldMatrix(doc, n.parent), P = invert(Wp);
+  // a route placed by hand is kept in the node's own coordinates, which the node gets anew below
+  const world = c.route ? (c.kind === 'elbow' ? worldRoute(doc, n, A.dir, B.dir) : axisAligned(worldMatrix(doc, n.id)) ? mapRoute(c.route, worldMatrix(doc, n.id)) : null) : null;
 
   let pts: PathPoint[];
   if (c.kind === 'straight') pts = [corner(A.p.x, A.p.y), corner(B.p.x, B.p.y)];
@@ -195,11 +290,17 @@ function routed(doc: Doc, n: PathNode): PathNode {
       corner(A.p.x, A.p.y, null, A.dir && { x: A.dir.x * h, y: A.dir.y * h }),
       corner(B.p.x, B.p.y, B.dir && { x: B.dir.x * h, y: B.dir.y * h }, null),
     ];
-  } else pts = roundedPolyline(elbowRoute(A.p, A.dir, A.box, B.p, B.dir, B.box), c.radius);
+  } else pts = roundedPolyline(world ? simplifyPolyline(manualPoints(A.p, B.p, world)) : elbowRoute(A.p, A.dir, A.box, B.p, B.dir, B.box), c.radius);
 
-  const P = invert(worldMatrix(doc, n.parent));
   const next = normalizePath({ ...n, transform: [1, 0, 0, 1, 0, 0], subpaths: transformSubpaths([{ closed: false, pts }], P) });
-  const connector = from === c.from && to === c.to ? c : { ...c, from, to };
+  const route = world ? mapRoute(world, invert(mul(Wp, next.transform))) : undefined;
+  const sameRoute = route === c.route || (!!route && !!c.route && route.first === c.route.first && route.c.length === c.route.c.length && route.c.every((v, i) => near(v, c.route!.c[i])));
+  let connector = c;
+  if (from !== c.from || to !== c.to || !sameRoute) {
+    const { route: _old, ...rest } = c;
+    const kept = sameRoute ? c.route : route;
+    connector = { ...rest, from, to, ...(kept ? { route: kept } : {}) };
+  }
   if (connector === c && sameGeometry(n, next)) return n;
   return { ...next, connector };
 }

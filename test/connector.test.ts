@@ -4,8 +4,8 @@ import type { Box, Connector, Doc, Node, PathNode, RectNode, Vec } from '../src/
 import { emptyDoc, shapeDefaults, solid, BLACK } from '../src/core/model.ts';
 import { apply } from '../src/core/geom.ts';
 import { worldMatrix } from '../src/core/bounds.ts';
-import { capLayout, elbowRoute, roundedPolyline, routeConnectors } from '../src/core/connector.ts';
-import { duplicateNodes, groupNodes, insertNodes, removeNodes, translateWorld } from '../src/core/ops.ts';
+import { capLayout, elbowPoints, elbowRoute, manualPoints, reverseRoute, roundedPolyline, routeConnectors, routeOf } from '../src/core/connector.ts';
+import { duplicateNodes, groupNodes, insertNodes, removeNodes, transformWorld, translateWorld } from '../src/core/ops.ts';
 import { segmentsOf } from '../src/core/path.ts';
 import { exportSvg } from '../src/io/export.ts';
 
@@ -16,7 +16,7 @@ function conn(id: string, c: Partial<Connector>, a: Vec = { x: 0, y: 0 }, b: Vec
   const pt = (p: Vec) => ({ x: p.x, y: p.y, in: null, out: null, mode: 'corner' as const });
   return {
     ...shapeDefaults(), id, name: id, parent: '', type: 'path', fillRule: 'nonzero', strokes: [solid(BLACK)], strokeWeight: 2, endCap: 'arrow',
-    connector: { kind: 'elbow', radius: 0, from: null, to: null, ...c }, subpaths: [{ closed: false, pts: [pt(a), pt(b)] }],
+    connector: { kind: 'elbow', radius: 0, from: null, to: null, gap: 0, ...c }, subpaths: [{ closed: false, pts: [pt(a), pt(b)] }],
   };
 }
 function docWith(...nodes: Node[]): { doc: Doc; page: string } {
@@ -133,7 +133,7 @@ test('duplicating shapes with their connector keeps the copy attached to the cop
   const { doc, page } = docWith(rect('a', 0, 0, 100, 60), rect('b', 300, 200, 100, 60), conn('c', { from: { node: 'a', side: 'auto' }, to: { node: 'b', side: 'auto' } }));
   const dup = duplicateNodes(doc, page, ['a', 'b', 'c']);
   const [a2, b2, c2] = dup.ids;
-  assert.deepEqual((dup.doc.nodes[c2] as PathNode).connector, { kind: 'elbow', radius: 0, from: { node: a2, side: 'auto' }, to: { node: b2, side: 'auto' } });
+  assert.deepEqual((dup.doc.nodes[c2] as PathNode).connector, { kind: 'elbow', radius: 0, from: { node: a2, side: 'auto' }, to: { node: b2, side: 'auto' }, gap: 0 });
   assert.deepEqual(dup.doc.pages[0].children, ['a', a2, 'b', b2, 'c', c2]);
   // the connector alone: its copy is a free line in the same place
   const lone = duplicateNodes(doc, page, ['c']);
@@ -157,4 +157,57 @@ test('arrowheads: outlines at the ends, line shortened under solid heads, export
   const svg = (await exportSvg(doc, page, ['c'], { assetUrl: () => '' })).svg;
   assert.match(svg, /<polyline points="[^"]+" fill="none" stroke="#000000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"\/>/);
   assert.doesNotMatch(svg, /marker/);
+});
+
+test('ends keep a gap to their layers and can sit anywhere along a side', () => {
+  const a = rect('a', 0, 0, 100, 60), b = rect('b', 300, 0, 100, 60);
+  // no gap given: the default
+  let { doc } = docWith(a, b, conn('c', { from: { node: 'a', side: 'auto' }, to: { node: 'b', side: 'auto' }, gap: undefined }));
+  let p = worldPts(doc, 'c');
+  assert.deepEqual([p[0], p[p.length - 1]], [{ x: 106, y: 30 }, { x: 294, y: 30 }]);
+  // an explicit gap, a position along the side
+  ({ doc } = docWith(a, b, conn('c', { from: { node: 'a', side: 'right', at: 0.25 }, to: { node: 'b', side: 'top', at: 0.9 }, gap: 10 })));
+  p = worldPts(doc, 'c');
+  assert.deepEqual([p[0], p[p.length - 1]], [{ x: 110, y: 15 }, { x: 390, y: -10 }]);
+  // the position is a share of the side: it follows when the layer is resized
+  const wide = routeConnectors({ ...doc, nodes: { ...doc.nodes, b: { ...(doc.nodes.b as RectNode), w: 200 } } });
+  assert.deepEqual(worldPts(wide, 'c').at(-1), { x: 480, y: -10 });
+  // straight lines stop short along their own direction
+  ({ doc } = docWith(a, rect('b', 300, 300, 100, 100), conn('c', { kind: 'straight', from: { node: 'a', side: 'auto' }, to: { node: 'b', side: 'auto' }, gap: 10 })));
+  p = worldPts(doc, 'c');
+  const A = { x: 50, y: 30 }, B = { x: 350, y: 350 };
+  const dist = (u: Vec, v: Vec) => Math.hypot(u.x - v.x, u.y - v.y);
+  assert.ok(Math.abs(dist(p[0], A) + dist(p[0], B) - dist(A, B)) < 1e-6, 'still on the line between the centres');
+  assert.ok(p[0].y > 60 + 5 && p[1].y < 300 - 5, JSON.stringify(p));
+});
+
+test('hand-placed routes: description, round trip, reversal', () => {
+  const pts = [{ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 50, y: 80 }, { x: 120, y: 80 }, { x: 120, y: 200 }];
+  const r = routeOf(pts)!;
+  assert.deepEqual(r, { first: 'h', c: [50, 80] });
+  assert.deepEqual(manualPoints(pts[0], pts[4], r), pts);
+  assert.deepEqual(manualPoints(pts[4], pts[0], reverseRoute(r)), pts.slice().reverse());
+  assert.equal(routeOf([{ x: 0, y: 0 }, { x: 10, y: 10 }, { x: 10, y: 30 }]), null, 'slanted');
+  assert.equal(routeOf([{ x: 0, y: 0 }, { x: 10, y: 0 }]), null, 'a single run has nothing to place');
+  // the ends move, the runs in between stay
+  assert.deepEqual(manualPoints({ x: -20, y: 10 }, { x: 150, y: 300 }, r), [{ x: -20, y: 10 }, { x: 50, y: 10 }, { x: 50, y: 80 }, { x: 150, y: 80 }, { x: 150, y: 300 }]);
+});
+
+test('a connector keeps its hand-placed route when its layers move, and scales with a resize', () => {
+  const a = rect('a', 0, 0, 100, 60), b = rect('b', 300, 200, 100, 60);
+  const c = conn('c', { from: { node: 'a', side: 'right' }, to: { node: 'b', side: 'left' }, route: { first: 'h', c: [150, 120, 260] } });
+  const { doc } = docWith(a, b, c);
+  assert.deepEqual(worldPts(doc, 'c'), [{ x: 100, y: 30 }, { x: 150, y: 30 }, { x: 150, y: 120 }, { x: 260, y: 120 }, { x: 260, y: 230 }, { x: 300, y: 230 }]);
+  assert.ok(elbowPoints(doc, doc.nodes.c as PathNode)!.route);
+  assert.equal(routeConnectors(doc), doc, 'stable');
+  // b moves: only the last runs change
+  const moved = routeConnectors(translateWorld(doc, ['b'], 40, 100));
+  assert.deepEqual(worldPts(moved, 'c'), [{ x: 100, y: 30 }, { x: 150, y: 30 }, { x: 150, y: 120 }, { x: 260, y: 120 }, { x: 260, y: 330 }, { x: 340, y: 330 }]);
+  // everything scaled to twice the size about the origin: the bends scale along
+  const scaled = routeConnectors(transformWorld(doc, ['a', 'b', 'c'], [2, 0, 0, 2, 0, 0]));
+  assert.deepEqual(worldPts(scaled, 'c'), [{ x: 200, y: 60 }, { x: 300, y: 60 }, { x: 300, y: 240 }, { x: 520, y: 240 }, { x: 520, y: 460 }, { x: 600, y: 460 }]);
+  // a side that no longer matches the route drops it
+  const flipped = routeConnectors({ ...doc, nodes: { ...doc.nodes, c: { ...(doc.nodes.c as PathNode), connector: { ...(doc.nodes.c as PathNode).connector!, to: { node: 'b', side: 'top' } } } } });
+  assert.equal((flipped.nodes.c as PathNode).connector!.route, undefined);
+  assert.equal(elbowPoints(flipped, flipped.nodes.c as PathNode)!.route, null);
 });

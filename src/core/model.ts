@@ -102,15 +102,28 @@ export interface ShapeBase extends NodeBase {
   dash: number[];
 }
 
+/** text inside a box, and optionally a small picture in one of its corners */
+export interface BoxLabel {
+  text: string;
+  font: FontRef;
+  size: number;
+  color: Color;
+  align: 'left' | 'center' | 'right';
+  valign: 'top' | 'middle' | 'bottom';
+  /** clear space between the box and its text */
+  pad: number;
+  icon?: { asset: string; corner: 'tl' | 'tr' | 'bl' | 'br'; size: number };
+}
 export interface RectNode extends ShapeBase {
   type: 'rect'; w: number; h: number; /** tl,tr,br,bl */ radii: [number, number, number, number];
+  label?: BoxLabel;
   /** an export region: not part of the artwork; exporting it gives what the page shows inside it */
   slice?: boolean;
 }
 export const isSlice = (n: Node | undefined): n is RectNode => !!n && n.type === 'rect' && !!n.slice;
-export interface EllipseNode extends ShapeBase { type: 'ellipse'; w: number; h: number }
-export interface PolygonNode extends ShapeBase { type: 'polygon'; w: number; h: number; sides: number }
-export interface StarNode extends ShapeBase { type: 'star'; w: number; h: number; points: number; /** inner radius ratio 0..1 */ inner: number }
+export interface EllipseNode extends ShapeBase { type: 'ellipse'; w: number; h: number; label?: BoxLabel }
+export interface PolygonNode extends ShapeBase { type: 'polygon'; w: number; h: number; sides: number; label?: BoxLabel }
+export interface StarNode extends ShapeBase { type: 'star'; w: number; h: number; points: number; /** inner radius ratio 0..1 */ inner: number; label?: BoxLabel }
 
 export interface PathPoint {
   x: number; y: number;
@@ -127,7 +140,19 @@ export type ArrowCap = 'none' | 'arrow' | 'triangle' | 'circle' | 'diamond';
 export type Side = 'top' | 'right' | 'bottom' | 'left';
 /** where a connector end is attached: a node and one of the sides of its bounding box
  *  ('auto' = whichever side faces the other end) */
-export interface ConnectorEnd { node: string; side: Side | 'auto' }
+export interface ConnectorEnd {
+  node: string; side: Side | 'auto';
+  /** where along a pinned side: 0..1 from its left / top end. Missing = the middle */
+  at?: number;
+}
+/** An elbow route placed by hand. The line alternates between horizontal and vertical runs:
+ *  the first starts at the 'from' end, the last ends at the 'to' end, and `c` holds where each
+ *  run in between lies (x of a vertical run, y of a horizontal one; in the node's own coordinates,
+ *  like its points, so a resize of the connector takes the bends along).
+ *  The ends can move freely: the runs next to them just get longer or shorter. */
+export interface ConnectorRoute { first: 'h' | 'v'; c: number[] }
+/** clear space between a connector end and the layer it is attached to, unless it says otherwise */
+export const CONNECTOR_GAP = 6;
 /** Makes a path a diagram connector: its geometry is recomputed (core/connector.ts) whenever
  *  the attached nodes move. An end that is null is free and sits wherever the path's first /
  *  last point is. */
@@ -137,6 +162,9 @@ export interface Connector {
   radius: number;
   from: ConnectorEnd | null;
   to: ConnectorEnd | null;
+  /** clear space between an attached end and its layer (missing = CONNECTOR_GAP) */
+  gap?: number;
+  route?: ConnectorRoute;
 }
 export interface PathNode extends ShapeBase {
   type: 'path'; subpaths: SubPath[]; fillRule: 'nonzero' | 'evenodd';

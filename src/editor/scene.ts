@@ -1,6 +1,7 @@
 import type { Doc, Node } from '../core/model.ts';
 import { maskDef, renderNode } from '../core/render.ts';
 import type { Attrs, RenderCtx, VEl } from '../core/render.ts';
+import { hasLabel } from '../core/label.ts';
 import { textLayoutVersion } from '../core/text.ts';
 import { ensureFont } from './fonts.ts';
 
@@ -57,6 +58,13 @@ export class Scene {
     this.rootSig = '';
   }
 
+  /** leave out the label of one box (while it is being typed, a textarea shows it) */
+  setLabelHidden(id: string | null) {
+    if ((this.ctx.hideLabel ?? null) === id) return;
+    for (const k of [this.ctx.hideLabel, id]) { const rec = k && this.recs.get(k); if (rec) rec.node = null; }
+    this.ctx.hideLabel = id;
+  }
+
   /** hide one node's rendering (the text being edited is shown by a textarea instead) */
   setHidden(id: string | null) {
     if (this.hidden === id) return;
@@ -90,9 +98,11 @@ export class Scene {
     rec.gen = gen;
     const tv = textLayoutVersion();
     // groups with effects depend on their children's bounds (filter region)
-    const dirty = rec.node !== n || (n.type === 'text' && rec.textV !== tv) || (n.type === 'group' && n.effects.length > 0);
+    const labelled = hasLabel(n);
+    const dirty = rec.node !== n || ((n.type === 'text' || labelled) && rec.textV !== tv) || (n.type === 'group' && n.effects.length > 0);
     if (dirty) {
       if (n.type === 'text') void ensureFont(n.font);
+      if (labelled) void ensureFont(n.label.font);
       const r = renderNode(doc, n, this.ctx);
       const attrs: Attrs = { ...r.attrs, display: n.visible ? undefined : 'none', 'pointer-events': n.locked ? 'none' : undefined };
       for (const k of rec.attrKeys) if (!(k in attrs)) rec.g.removeAttribute(k);

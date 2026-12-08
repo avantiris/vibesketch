@@ -1,6 +1,7 @@
 import type { AssetMeta, Doc, Node, Paint } from '../core/model.ts';
 import { childrenOf, descendants, emptyDoc, isSlice, newId } from '../core/model.ts';
 import { worldBounds, worldBoundsOf } from '../core/bounds.ts';
+import { hasLabel } from '../core/label.ts';
 import type { AlignHow } from '../core/ops.ts';
 import { alignNodes, cloneSubtrees, distributeNodes, duplicateNodes, flipNodes, groupNodes, insertNodes, removeNodes, reorder, setNodes, topMost, translateWorld, ungroupNodes } from '../core/ops.ts';
 import { api } from '../io/api.ts';
@@ -109,6 +110,7 @@ let lastClip: Clip | null = null;
 function assetKeysOf(nodes: Node[]): string[] {
   const out = new Set<string>();
   for (const n of nodes) if (n.type !== 'group') for (const p of [...n.fills, ...n.strokes] as Paint[]) if (p.type === 'image') out.add(p.asset);
+  for (const n of nodes) if (hasLabel(n) && n.label.icon) out.add(n.label.icon.asset);
   return [...out];
 }
 

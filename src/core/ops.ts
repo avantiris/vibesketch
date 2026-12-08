@@ -204,7 +204,12 @@ function scaleGeometry(doc: Doc, n: Node, kx: number, ky: number, nodes: Record<
     case 'rect': case 'ellipse': case 'polygon': case 'star':
       return { ...n, w: n.w * kx, h: n.h * ky };
     case 'path':
-      return { ...n, subpaths: transformSubpaths(n.subpaths, scaleM(kx, ky)) };
+    {
+      const r = n.connector?.route;
+      // the bends of a hand-routed connector are coordinates like its points
+      const connector = r ? { ...n.connector!, route: { first: r.first, c: r.c.map((v, i) => v * (((r.first === 'h') === (i % 2 === 0)) ? kx : ky)) } } : n.connector;
+      return { ...n, subpaths: transformSubpaths(n.subpaths, scaleM(kx, ky)), ...(connector ? { connector } : {}) };
+    }
     case 'text': {
       // text scales with the vertical factor; a differing horizontal factor only changes the wrap width
       return { ...n, size: n.size * ky, lineHeight: n.lineHeight == null ? null : n.lineHeight * ky, letterSpacing: n.letterSpacing * ky, w: n.w == null ? null : n.w * kx };

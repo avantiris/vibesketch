@@ -25,6 +25,7 @@ const TOOLS: { id: Tool; title: string; icon: keyof typeof icons }[] = [
   { id: 'line', title: 'Line (L)', icon: 'line' },
   { id: 'pen', title: 'Pen (P)', icon: 'pen' },
   { id: 'connector', title: 'Connector: drag from one layer to another to link them with an arrow that stays attached (X)', icon: 'connector' },
+  { id: 'box', title: 'Diagram box: a box with text inside, and an icon in a corner if you like (B)', icon: 'box' },
   { id: 'text', title: 'Text (T)', icon: 'text' },
   { id: 'slice', title: 'Slice: draw a frame, then export it to get exactly what the page shows inside (S)', icon: 'slice' },
 ];

@@ -30,7 +30,7 @@ const conn = () => page.evaluate(() => {
   const n = Object.values(d.nodes).find(x => x.type === 'path' && x.connector);
   if (!n) return null;
   const m = n.transform, pts = n.subpaths[0].pts.map(p => [Math.round((m[0] * p.x + m[2] * p.y + m[4]) * 100) / 100, Math.round((m[1] * p.x + m[3] * p.y + m[5]) * 100) / 100]);
-  return { id: n.id, connector: n.connector, startCap: n.startCap, endCap: n.endCap, first: pts[0], last: pts[pts.length - 1], count: pts.length, curved: n.subpaths[0].pts.some(p => p.in || p.out) };
+  return { id: n.id, connector: n.connector, startCap: n.startCap, endCap: n.endCap, first: pts[0], last: pts[pts.length - 1], pts, count: pts.length, curved: n.subpaths[0].pts.some(p => p.in || p.out) };
 });
 const rects = () => page.evaluate(() => Object.values(window.__vs.doc.value.nodes).filter(n => n.type === 'rect').sort((a, b) => a.transform[4] - b.transform[4]).map(n => n.id));
 const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -55,8 +55,8 @@ await page.mouse.move(...P(225, 190));
 await shot('hover');
 await drag(...P(225, 190), ...P(575, 390), () => shot('dragging'));
 let c = await conn();
-check('connector links the two boxes', !!c && eq(c.connector, { kind: 'elbow', radius: 12, from: { node: a, side: 'auto' }, to: { node: b, side: 'auto' } }), JSON.stringify(c?.connector));
-check('it runs from the facing sides, with rounded bends and an arrowhead', !!c && eq(c.first, [300, 190]) && eq(c.last, [500, 390]) && c.curved && c.endCap === 'arrow', JSON.stringify(c));
+check('connector links the two boxes', !!c && eq(c.connector, { kind: 'elbow', radius: 12, from: { node: a, side: 'auto' }, to: { node: b, side: 'auto' }, gap: 6 }), JSON.stringify(c?.connector));
+check('it runs from the facing sides (keeping a gap), with rounded bends and an arrowhead', !!c && eq(c.first, [306, 190]) && eq(c.last, [494, 390]) && c.curved && c.endCap === 'arrow', JSON.stringify(c));
 check('the new connector is selected, tool back to move', await page.evaluate(id => window.__vs.selection.value[0] === id && window.__vs.tool.value === 'move', c?.id));
 check('arrowhead is drawn', await page.locator(`.stage [data-id="${c?.id}"] polyline`).count() === 1);
 await shot('connected');
@@ -64,13 +64,13 @@ await shot('connected');
 // ---- moving a box takes the connector along
 await drag(...P(630, 420), ...P(630, 220));
 c = await conn();
-check('connector follows the moved box', eq(c.first, [300, 190]) && eq(c.last, [500, 190]) && c.count === 2, JSON.stringify(c));
+check('connector follows the moved box', eq(c.first, [306, 190]) && eq(c.last, [494, 190]) && c.count === 2, JSON.stringify(c));
 await drag(...P(630, 220), ...P(330, 520));
 c = await conn();
-check('sides switch when the box goes below', eq(c.first, [225, 230]) && c.last[1] === 450, JSON.stringify(c));
+check('sides switch when the box goes below', eq(c.first, [225, 236]) && c.last[1] === 444, JSON.stringify(c));
 await key('Control+z');
 c = await conn();
-check('undo restores box and connector together', eq(c.last, [500, 190]), JSON.stringify(c));
+check('undo restores box and connector together', eq(c.last, [494, 190]), JSON.stringify(c));
 
 // ---- end handles
 await page.mouse.click(...P(400, 190));
@@ -79,11 +79,11 @@ check('clicking the line selects the connector', await page.evaluate(id => windo
 await shot('selected');
 await drag(...P(500, 190), ...P(520, 520));
 c = await conn();
-check('dragging an end into empty space frees it', c.connector.to === null && eq(c.last, [520, 520]) && eq(c.first, [225, 230]), JSON.stringify(c));
+check('dragging an end into empty space frees it', c.connector.to === null && eq(c.last, [520, 520]) && eq(c.first, [225, 236]), JSON.stringify(c));
 await drag(...P(520, 520), ...P(577, 152), () => shot('pin'));
 c = await conn();
-check('dropping it on a side dot pins that side', eq(c.connector.to, { node: b, side: 'top' }) && eq(c.last, [575, 150]), JSON.stringify(c));
-await drag(...P(575, 150), ...P(400, 600));
+check('dropping it on a side dot pins that side', eq(c.connector.to, { node: b, side: 'top' }) && eq(c.last, [575, 144]), JSON.stringify(c));
+await drag(...P(575, 144), ...P(400, 600));
 await page.keyboard.down('Control');
 await drag(...P(400, 600), ...P(575, 190));
 await page.keyboard.up('Control');
@@ -112,10 +112,56 @@ c = await conn();
 check('reverse direction', c.connector.from?.node === b && c.connector.to?.node === a && c.startCap === 'triangle', JSON.stringify(c));
 await shot('styled');
 
-// ---- point editing detaches only when something is edited
+// ---- shifting a run leads the line around things
+await drag(...P(400, 190), ...P(400, 300));
+c = await conn();
+const onRun = c.pts.filter(p => p[1] === 300).length;
+check('dragging the line shifts that run', !!c.connector.route && onRun >= 2 && eq(c.first, [494, 190]) && eq(c.last, [306, 190]), JSON.stringify(c.pts));
+check('…and fixes the sides the ends use', c.connector.from.side === 'left' && c.connector.to.side === 'right', JSON.stringify(c.connector));
+await shot('routed');
+// a grip of the shifted run moves it again
+await drag(...P(400, 300), ...P(400, 100));
+c = await conn();
+check('a run can be shifted again by its grip', c.pts.filter(p => p[1] === 100).length >= 2 && !c.pts.some(p => p[1] === 300), JSON.stringify(c.pts));
+// the layer moves, the run stays
+await page.evaluate(id => window.__vs.select([id]), b);
+await key('ArrowDown'); await key('ArrowDown');
+c = await conn();
+check('a hand-placed run stays when a layer moves', c.pts.filter(p => p[1] === 100).length >= 2 && eq(c.first, [494, 192]), JSON.stringify(c.pts));
+await key('ArrowUp'); await key('ArrowUp');
+await page.evaluate(id => window.__vs.select([id]), c.id);
+await section.getByText('Reset route').click();
+c = await conn();
+check('reset route', !c.connector.route && c.count === 2 && eq(c.first, [494, 190]), JSON.stringify(c.connector));
+await page.waitForTimeout(450);
+
+// ---- an end can hold on anywhere along a side
+await drag(...P(306, 190), ...P(299, 170), () => shot('side'));
+c = await conn();
+check('an end dropped near the border holds on at that spot', eq(c.connector.to, { node: a, side: 'right', at: 0.25 }) && eq(c.last, [306, 170]), JSON.stringify(c));
+await page.evaluate(id => window.__vs.update(d => ({ ...d, nodes: { ...d.nodes, [id]: { ...d.nodes[id], h: 160 } } })), a);
+c = await conn();
+check('…and keeps its share of the side when the layer is resized', eq(c.last, [306, 190]), JSON.stringify(c.last));
+await page.evaluate(id => window.__vs.update(d => ({ ...d, nodes: { ...d.nodes, [id]: { ...d.nodes[id], h: 80 } } })), a);
+await drag(...P(306, 170), ...P(225, 190));
+c = await conn();
+check('dropped in the middle of a layer it picks its own side again', eq(c.connector.to, { node: a, side: 'auto' }) && eq(c.last, [306, 190]), JSON.stringify(c));
+
+// ---- gap
+await section.locator('input').nth(1).fill('0');
+await section.locator('input').nth(1).press('Enter');
+c = await conn();
+check('gap can be set', c.connector.gap === 0 && eq(c.first, [500, 190]) && eq(c.last, [300, 190]), JSON.stringify(c));
+await section.locator('input').nth(1).fill('6');
+await section.locator('input').nth(1).press('Enter');
+await page.waitForTimeout(300);
+
+// ---- the raw points are out of the way
 await page.mouse.dblclick(...P(400, 190));
 await page.waitForTimeout(200);
-check('double-click opens point editing', await page.evaluate(() => !!window.__vs.pathEdit.value));
+check('double-click does not open the raw points', await page.evaluate(() => !window.__vs.pathEdit.value));
+await key('Enter');
+check('Enter still does', await page.evaluate(() => !!window.__vs.pathEdit.value));
 await key('Escape');
 c = await conn();
 check('leaving without a change keeps it a connector', !!c && c.connector.from?.node === b, JSON.stringify(c?.connector));

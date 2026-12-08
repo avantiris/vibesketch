@@ -1,3 +1,5 @@
+import { hasLabel } from '../core/label.ts';
+import { startLabelEdit } from './label.ts';
 import { addTextAt, importFiles, importSvgText } from '../io/import.ts';
 import { align, deleteSelection, escape, flip, group, nudge, onCopy, onPaste, order, selectAll, setOpacity, toggleFlag, toggleMask, ungroup, zoomToSelection } from './actions.ts';
 import { cancelDrag, endTextEdit, isDragging, setSpace, setZoom, startTextEdit, zoomToFit } from './interact.ts';
@@ -16,7 +18,7 @@ function isTyping(t: EventTarget | null): boolean {
   return !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT' || el.isContentEditable);
 }
 
-const TOOLS: Record<string, Tool> = { v: 'move', h: 'hand', r: 'rect', o: 'ellipse', l: 'line', p: 'pen', t: 'text', x: 'connector', s: 'slice' };
+const TOOLS: Record<string, Tool> = { v: 'move', h: 'hand', r: 'rect', o: 'ellipse', l: 'line', p: 'pen', t: 'text', x: 'connector', s: 'slice', b: 'box' };
 
 export function setTool(t: Tool) {
   if (textEdit.value) endTextEdit();
@@ -60,6 +62,7 @@ function onKeyDown(e: KeyboardEvent) {
     if (ids.length === 1) {
       const n = doc.value.nodes[ids[0]];
       if (n?.type === 'text') startTextEdit(n.id);
+      else if (hasLabel(n)) startLabelEdit(n.id);
       else if (n?.type === 'group') { scope.value = n.id; select(n.children); }
       else if (n) enterPathEdit(n.id);
     }

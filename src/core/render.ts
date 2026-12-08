@@ -1,4 +1,6 @@
-import type { Box, Color, Doc, Effect, Mat, Node, Paint, ShapeNode } from './model.ts';
+import type { Box, Color, Doc, Effect, Mat, Node, Paint, ShapeNode, SubPath } from './model.ts';
+import type { LabelledNode } from './label.ts';
+import { hasLabel, labelLayout } from './label.ts';
 import { expandBox, round, transformBox } from './geom.ts';
 import { localBounds, paintOutset } from './bounds.ts';
 import { imageRect } from './crop.ts';
@@ -20,6 +22,10 @@ export interface RenderCtx {
   ref(nodeId: string): string;
   /** decimals for coordinates */
   digits?: number;
+  /** labels of boxes drawn as these outlines instead of text (exports that must not depend on fonts) */
+  labelPaths?: Map<string, SubPath[]>;
+  /** the box whose label is being typed: its text is shown by the editor instead */
+  hideLabel?: string | null;
   /** draw export slices as dashed frames (the canvas does, exports never do) */
   slices?: boolean;
 }
@@ -295,12 +301,24 @@ export function buildFilter(id: string, effects: Effect[], region: Box): VEl | n
   }, prims);
 }
 
+/** the text and icon of a labelled box, on top of its paint */
+function renderLabel(n: LabelledNode, ctx: RenderCtx, out: Rendered) {
+  const l = labelLayout(n), c = n.label.color;
+  if (l.icon) out.content.push(h('image', { href: ctx.assetUrl(l.icon.asset), x: f(l.icon.x), y: f(l.icon.y), width: f(l.icon.w), height: f(l.icon.h), preserveAspectRatio: 'xMidYMid meet', 'pointer-events': 'none' }));
+  if (!n.label.text.trim() || ctx.hideLabel === n.id) return;
+  const paint = { fill: hex(c), 'fill-opacity': c.a < 1 ? f(c.a) : undefined, 'pointer-events': 'none' };
+  const outline = ctx.labelPaths?.get(n.id);
+  const el = outline ? h('path', { d: subpathsToD(outline, ctx.digits ?? 3) }) : geometry(l.text, ctx.digits ?? 3);
+  out.content.push(h('g', { transform: `translate(${f(l.x)} ${f(l.y)})`, ...paint }, [el]));
+}
+
 export function renderNode(doc: Doc, n: Node, ctx: RenderCtx): Rendered {
   const out: Rendered = { attrs: {}, defs: [], content: [] };
   out.attrs.transform = matrixAttr(n.transform);
   if (n.opacity < 1) out.attrs.opacity = f(n.opacity);
   out.attrs.style = blendStyle(n.blend);
   if (n.type !== 'group') renderShape(doc, n, ctx, out);
+  if (hasLabel(n)) renderLabel(n, ctx, out);
   if (n.effects.some(e => e.visible)) {
     const id = `${ctx.ref(n.id)}-fx`;
     const region = expandBox(localBounds(doc, n.id), paintOutset(doc, n) + 4);

@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState } from 'preact/hooks';
-import type { ArrowCap, Color, Connector, Effect, GradientPaint, Mat, Node, Paint, PathNode, ShapeNode, TextNode } from '../core/model.ts';
-import { BLACK, BLEND_MODES, DEFAULT_FILL, isShape, solid, isSlice } from '../core/model.ts';
+import type { ArrowCap, BoxLabel, Color, Connector, Effect, GradientPaint, Mat, Node, Paint, PathNode, ShapeNode, TextNode } from '../core/model.ts';
+import { BLACK, BLEND_MODES, DEFAULT_FILL, isShape, solid, isSlice, CONNECTOR_GAP } from '../core/model.ts';
 import { apply, around, invert, mul, rotate, rotationOf, scale as scaleM, translate } from '../core/geom.ts';
 import { localBounds, worldBoundsOf, worldMatrix } from '../core/bounds.ts';
 import { setNodes, setPage, topMost, transformNodes, transformWorld } from '../core/ops.ts';
 import { hex } from '../core/render.ts';
 import { align, distribute, exportSelection, flip, toggleMask, exportPreview } from '../editor/actions.ts';
 import type { ExportFormat } from '../editor/actions.ts';
-import { connectorStyle } from '../editor/connect.ts';
+import { connectorStyle, resetRoutes } from '../editor/connect.ts';
+import { hasLabel } from '../core/label.ts';
+import { canLabel, labelStyle, startLabelEdit } from '../editor/label.ts';
+import { reverseRoute } from '../core/connector.ts';
 import { cropEdit, croppable, enterCrop } from '../editor/crop.ts';
 import { gradientEdit, lockAspect } from '../editor/extras.ts';
 import { canUseLocalFonts, ensureFont, facesOf, families, fontsVersion, hasFamily, loadLocalFonts, localFontsLoaded } from '../editor/fonts.ts';
@@ -149,6 +152,81 @@ function ShapeSection({ nodes, change }: { nodes: Node[]; change: Change }) {
   );
 }
 
+// ---------------------------------------------------------------- text and icon inside a box
+
+function LabelSection({ nodes, change }: { nodes: Node[]; change: Change }) {
+  void fontsVersion.value;
+  const [open, setOpen] = useState(false);
+  const sw = useRef<HTMLButtonElement>(null);
+  if (!nodes.length || !nodes.every(canLabel) || pathEdit.value) return null;
+  const boxes = nodes.filter(hasLabel);
+  if (boxes.length !== nodes.length) {
+    if (boxes.length || nodes.length !== 1) return null;
+    return <Section title="Text inside"><div class="row"><button type="button" class="btn wide" title="Turn the shape into a box with text in it (then double-click to type)" onClick={() => startLabelEdit(nodes[0].id)}>Add text inside</button></div></Section>;
+  }
+  const set = (fn: (l: BoxLabel) => BoxLabel, final = true) => change(n => (hasLabel(n) ? { ...n, label: fn(n.label) } : n), final);
+  const family = shared(boxes, n => n.label.font.family), weight = shared(boxes, n => n.label.font.weight), italic = shared(boxes, n => n.label.font.italic);
+  const faces = family ? facesOf(family) : [];
+  const styleKey = weight != null && italic != null ? `${weight}${italic ? 'i' : ''}` : null;
+  const styles = faces.length
+    ? faces.map(f => ({ value: `${f.weight}${f.italic ? 'i' : ''}`, label: `${WEIGHT_NAMES[f.weight] ?? f.weight}${f.italic ? ' Italic' : ''}` }))
+    : [400, 700].flatMap(wt => [{ value: `${wt}`, label: WEIGHT_NAMES[wt] }, { value: `${wt}i`, label: `${WEIGHT_NAMES[wt]} Italic` }]);
+  if (styleKey && !styles.some(s => s.value === styleKey)) styles.push({ value: styleKey, label: `${WEIGHT_NAMES[weight!] ?? weight}${italic ? ' Italic' : ''}` });
+  const color = shared(boxes, n => hex(n.label.color)) ? boxes[0].label.color : null;
+  const icon = boxes.length === 1 ? boxes[0].label.icon : undefined;
+  const pickIcon = async (file: File) => {
+    try {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const bmp = await createImageBitmap(file);
+      const ext = (file.name.split('.').pop() ?? file.type.split('/')[1] ?? 'png').toLowerCase();
+      const key = await addAsset(bytes, ext);
+      update(cur => ({ ...cur, assets: { ...cur.assets, [key]: { mime: file.type || 'image/png', w: bmp.width, h: bmp.height, name: file.name } } }), { transient: true });
+      set(l => ({ ...l, icon: { asset: key, corner: l.icon?.corner ?? 'tl', size: l.icon?.size ?? 24 } }));
+    } catch (e) { toast(`Could not use that image: ${e instanceof Error ? e.message : e}`, 'error'); }
+  };
+  return (
+    <Section title="Text inside" action={<IconButton icon={icons.minus} title="Remove the text and icon (the shape stays)" onClick={() => change(n => { if (!hasLabel(n)) return n; const { label: _l, ...rest } = n; return rest as Node; })} />}>
+      <div class="row">
+        <FontPicker value={family} onPick={f => {
+          const faceList = facesOf(f);
+          set(l => {
+            const best = faceList.reduce<{ weight: number; italic: boolean } | null>((b, c) => (!b || Math.abs(c.weight - l.font.weight) + (c.italic === l.font.italic ? 0 : 1000) < Math.abs(b.weight - l.font.weight) + (b.italic === l.font.italic ? 0 : 1000) ? c : b), null);
+            const font = { family: f, weight: best?.weight ?? l.font.weight, italic: best?.italic ?? l.font.italic };
+            void ensureFont(font);
+            Object.assign(labelStyle, font);
+            return { ...l, font };
+          });
+        }} />
+      </div>
+      <div class="row grid2">
+        <Select value={styleKey} options={styles} title="Font style" onChange={v => set(l => { const font = { ...l.font, weight: parseInt(v, 10), italic: v.endsWith('i') }; void ensureFont(font); Object.assign(labelStyle, font); return { ...l, font }; })} />
+        <Num label="Size" value={shared(boxes, n => n.label.size)} min={1} max={500} onChange={(v, f) => { labelStyle.size = v; set(l => ({ ...l, size: v }), f); }} />
+      </div>
+      <div class="row icons-row">
+        <button ref={sw} type="button" class="swatch" aria-label="Text colour" title="Text colour" onClick={() => setOpen(!open)}><span style={{ background: color ? cssColor(color) : 'transparent' }} /></button>
+        {open && <Popover anchor={sw.current} onClose={() => setOpen(false)} width={248}><ColorPicker color={color ?? BLACK} onChange={(c, f) => { labelStyle.color = c; set(l => ({ ...l, color: c }), f); }} /></Popover>}
+        {(['left', 'center', 'right'] as const).map(a => (
+          <IconButton icon={a === 'left' ? icons.textLeft : a === 'center' ? icons.textCenter : icons.textRight} title={`Align ${a}`} active={boxes.every(n => n.label.align === a)} onClick={() => { labelStyle.align = a; set(l => ({ ...l, align: a })); }} />
+        ))}
+        <span class="spacer" />
+        <Select value={shared(boxes, n => n.label.valign)} title="Where the text sits between top and bottom" options={[{ value: 'top', label: 'Top' }, { value: 'middle', label: 'Middle' }, { value: 'bottom', label: 'Bottom' }]} onChange={v => { labelStyle.valign = v; set(l => ({ ...l, valign: v })); }} />
+      </div>
+      {boxes.length === 1 && (
+        <div class="row grid2">
+          <label class="btn">{icon ? 'Change icon…' : 'Add icon…'}<input type="file" accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml" hidden onChange={e => { const f = e.currentTarget.files?.[0]; if (f) void pickIcon(f); e.currentTarget.value = ''; }} /></label>
+          {icon ? <button type="button" class="btn" onClick={() => set(l => { const { icon: _i, ...rest } = l; return rest; })}>Remove icon</button> : <span class="hint" style="align-self:center">a logo in a corner</span>}
+        </div>
+      )}
+      {icon && (
+        <div class="row grid2">
+          <Select value={icon.corner} title="Corner the icon sits in" options={[{ value: 'tl', label: 'Top left' }, { value: 'tr', label: 'Top right' }, { value: 'bl', label: 'Bottom left' }, { value: 'br', label: 'Bottom right' }]} onChange={v => set(l => (l.icon ? { ...l, icon: { ...l.icon, corner: v } } : l))} />
+          <Num label="Size" title="Icon size" value={icon.size} min={4} max={1000} onChange={(v, f) => set(l => (l.icon ? { ...l, icon: { ...l.icon, size: v } } : l), f)} />
+        </div>
+      )}
+    </Section>
+  );
+}
+
 // ---------------------------------------------------------------- lines, arrows, connectors
 
 const CAPS: { value: ArrowCap; label: string }[] = [
@@ -181,6 +259,15 @@ function LineSection({ nodes, change }: { nodes: Node[]; change: Change }) {
             onChange={(v, f) => setConn({ radius: v }, f)} />
         </div>
       )}
+      {all && (
+        <div class="row grid2">
+          <Num label="Gap" title="Clear space between the line and the layers it is attached to" value={shared(conns, p => p.connector!.gap ?? CONNECTOR_GAP)} min={0} max={200} placeholder="Mixed"
+            onChange={(v, f) => { connectorStyle.gap = v; setConn({ gap: v }, f); }} />
+          {conns.some(p => p.connector!.route)
+            ? <button type="button" class="btn" title="Forget the runs placed by hand and let the line find its own way again" onClick={() => resetRoutes(conns.map(p => p.id))}>Reset route</button>
+            : <span />}
+        </div>
+      )}
       <div class="row grid2">
         <Select value={shared(paths, p => p.startCap ?? 'none')} title="Start of the line" options={CAPS.map(c => ({ value: c.value, label: `Start: ${c.label}` }))} onChange={setCap('startCap')} />
         <Select value={shared(paths, p => p.endCap ?? 'none')} title="End of the line" options={CAPS.map(c => ({ value: c.value, label: `End: ${c.label}` }))} onChange={setCap('endCap')} />
@@ -188,7 +275,7 @@ function LineSection({ nodes, change }: { nodes: Node[]; change: Change }) {
       {all && (
         <div class="row">
           <button type="button" class="btn" title="Swap the two ends" onClick={() => change(n => (n.type === 'path' && n.connector
-            ? { ...n, startCap: n.endCap, endCap: n.startCap, connector: { ...n.connector, from: n.connector.to, to: n.connector.from }, subpaths: n.subpaths.map(sp => ({ ...sp, pts: [sp.pts[sp.pts.length - 1], sp.pts[0]] })) }
+            ? { ...n, startCap: n.endCap, endCap: n.startCap, connector: { ...n.connector, from: n.connector.to, to: n.connector.from, ...(n.connector.route ? { route: reverseRoute(n.connector.route) } : {}) }, subpaths: n.subpaths.map(sp => ({ ...sp, pts: [sp.pts[sp.pts.length - 1], sp.pts[0]] })) }
             : n))}>Reverse direction</button>
         </div>
       )}
@@ -666,7 +753,7 @@ export function RightPanel() {
         <ExportSection hasSelection={false} />
         <Section title="Shortcuts">
           <div class="shortcuts">
-            {[['V', 'Move'], ['R / O / L', 'Rectangle / Ellipse / Line'], ['P', 'Pen'], ['T', 'Text'], ['X', 'Connector'], ['S', 'Slice (export frame)'], ['I', 'Eyedropper'], ['Double-click image', 'Crop'], ['Enter', 'Edit points / text'], ['Space + drag', 'Pan'], ['Ctrl + wheel', 'Zoom'], ['Shift + 1', 'Zoom to fit'], ['Alt + drag', 'Duplicate'], ['Ctrl + G', 'Group'], ['Ctrl + click', 'Select inside groups'], ['Ctrl (hold)', 'Disable snapping']].map(([k, v]) => <div><kbd>{k}</kbd><span>{v}</span></div>)}
+            {[['V', 'Move'], ['R / O / L', 'Rectangle / Ellipse / Line'], ['P', 'Pen'], ['T', 'Text'], ['X', 'Connector'], ['B', 'Diagram box (text inside)'], ['S', 'Slice (export frame)'], ['I', 'Eyedropper'], ['Double-click image', 'Crop'], ['Enter', 'Edit points / text'], ['Space + drag', 'Pan'], ['Ctrl + wheel', 'Zoom'], ['Shift + 1', 'Zoom to fit'], ['Alt + drag', 'Duplicate'], ['Ctrl + G', 'Group'], ['Ctrl + click', 'Select inside groups'], ['Ctrl (hold)', 'Disable snapping']].map(([k, v]) => <div><kbd>{k}</kbd><span>{v}</span></div>)}
           </div>
         </Section>
         <p class="legal">Free software under the GNU AGPL, version 3 or later. <a href="licenses.html" target="_blank" rel="noopener">Licences and source code</a></p>
@@ -677,7 +764,7 @@ export function RightPanel() {
   const texts = nodes.filter((n): n is TextNode => n.type === 'text');
   const allShapes = shapes.length === nodes.length;
   const slices = nodes.every(isSlice);
-  const kind = nodes.length === 1 ? ({ rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star', path: 'Vector', text: 'Text', group: 'Group' } as const)[nodes[0].type].replace('Vector', nodes[0].type === 'path' && nodes[0].connector ? 'Connector' : 'Vector').replace('Rectangle', isSlice(nodes[0]) ? 'Slice' : 'Rectangle') : `${nodes.length} layers`;
+  const kind = nodes.length === 1 ? ({ rect: 'Rectangle', ellipse: 'Ellipse', polygon: 'Polygon', star: 'Star', path: 'Vector', text: 'Text', group: 'Group' } as const)[nodes[0].type].replace('Vector', nodes[0].type === 'path' && nodes[0].connector ? 'Connector' : 'Vector').replace('Rectangle', isSlice(nodes[0]) ? 'Slice' : hasLabel(nodes[0]) ? 'Diagram box' : 'Rectangle') : `${nodes.length} layers`;
   return (
     <aside class="panel right" key={pathEdit.value ? 'edit' : 'design'}>
       <div class="panel-title">{kind}{pathEdit.value && <span class="badge">editing points</span>}{cropEdit.value && <span class="badge">cropping</span>}</div>
@@ -686,6 +773,7 @@ export function RightPanel() {
       {slices && <div class="hint" style="padding:0 12px 10px">An export frame: it is not part of the artwork. Export gives what the page shows inside it, at this size.</div>}
       {!slices && <ShapeSection nodes={nodes} change={change} />}
       {!pathEdit.value && <LineSection nodes={nodes} change={change} />}
+      {!slices && <LabelSection nodes={nodes} change={change} />}
       {!slices && <LayerSection nodes={nodes} change={change} />}
       {texts.length > 0 && texts.length === nodes.length && <TextSection nodes={texts} change={change} />}
       {allShapes && !slices && <PaintList title="Fill" nodes={shapes} prop="fills" change={change} />}

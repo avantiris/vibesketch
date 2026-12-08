@@ -1,4 +1,5 @@
-import type { Box, Color, Doc, GroupNode, Node, PathNode, TextNode } from '../core/model.ts';
+import type { Box, Color, Doc, GroupNode, Node, PathNode, SubPath, TextNode } from '../core/model.ts';
+import { hasLabel, labelLayout } from '../core/label.ts';
 import { childrenOf, descendants, isSlice } from '../core/model.ts';
 import { mul, translate, union } from '../core/geom.ts';
 import { visualBounds, worldMatrix } from '../core/bounds.ts';
@@ -45,6 +46,19 @@ export function exportBounds(doc: Doc, roots: string[]): Box {
   return { x, y, w: Math.max(1, Math.ceil(b.x + b.w) - x), h: Math.max(1, Math.ceil(b.y + b.h) - y) };
 }
 
+/** The labels of the boxes in the subtrees as outlines (in the coordinates of each label), for
+ *  exports that must look the same without the fonts. */
+export async function outlineLabels(doc: Doc, roots: string[]): Promise<Map<string, SubPath[]>> {
+  const out = new Map<string, SubPath[]>();
+  for (const id of roots.flatMap(r => [r, ...descendants(doc, r)])) {
+    const n = doc.nodes[id];
+    if (!hasLabel(n) || !n.label.text.trim()) continue;
+    const sps = await textOutline(labelLayout(n).text);
+    if (sps) out.set(id, sps);
+  }
+  return out;
+}
+
 /** Replace text nodes in the subtrees by outline paths where the font file can be parsed. */
 export async function outlineText(doc: Doc, roots: string[]): Promise<Doc> {
   const ids = roots.flatMap(r => [r, ...descendants(doc, r)]).filter(id => doc.nodes[id]?.type === 'text');
@@ -52,9 +66,21 @@ export async function outlineText(doc: Doc, roots: string[]): Promise<Doc> {
   const nodes = { ...doc.nodes };
   for (const id of ids) {
     const n = nodes[id] as TextNode;
+    const subpaths = await textOutline(n);
+    if (!subpaths) continue;
+    const { text: _t, font: _f, size: _s, lineHeight: _l, letterSpacing: _ls, align: _a, w: _w, type: _ty, ...rest } = n;
+    const p: PathNode = { ...rest, type: 'path', subpaths, fillRule: 'nonzero' };
+    nodes[id] = p;
+  }
+  return { ...doc, nodes };
+}
+
+/** the glyph outlines of a text layer in its own coordinates; null when its font can't be parsed */
+async function textOutline(n: TextNode): Promise<SubPath[] | null> {
+  {
     await ensureFont(n.font);
     const font = await openFont(n.font);
-    if (!font) continue;
+    if (!font) return null;
     const lay = layoutText(n);
     const scale = n.size / font.unitsPerEm;
     const variation = fontVariation(font, n.font);
@@ -77,11 +103,8 @@ export async function outlineText(doc: Doc, roots: string[]): Promise<Doc> {
         if (glyphs[i + 1]) { try { x += font.getKerningValue(g, glyphs[i + 1]) * scale; } catch { /* unsupported kerning table */ } }
       });
     }
-    const { text: _t, font: _f, size: _s, lineHeight: _l, letterSpacing: _ls, align: _a, w: _w, type: _ty, ...rest } = n;
-    const p: PathNode = { ...rest, type: 'path', subpaths: b.done(), fillRule: 'nonzero' };
-    nodes[id] = p;
+    return b.done();
   }
-  return { ...doc, nodes };
 }
 
 async function toDataUrl(url: string): Promise<string> {
@@ -99,6 +122,7 @@ function usedAssets(doc: Doc, roots: string[]): string[] {
   for (const id of roots.flatMap(r => [r, ...descendants(doc, r)])) {
     const n = doc.nodes[id];
     if (n && n.type !== 'group') for (const p of n.fills) if (p.type === 'image' && p.visible) out.add(p.asset);
+    if (hasLabel(n) && n.label.icon) out.add(n.label.icon.asset);
   }
   return [...out];
 }
@@ -107,8 +131,9 @@ export interface SvgResult { svg: string; width: number; height: number; box: Bo
 
 export async function exportSvg(doc: Doc, pageId: string, ids: string[] | null, opts: ExportOptions): Promise<SvgResult> {
   const roots = exportRoots(doc, pageId, ids);
-  if (opts.outlineText) doc = await outlineText(doc, roots);
-  else for (const id of roots.flatMap(r => [r, ...descendants(doc, r)])) { const n = doc.nodes[id]; if (n?.type === 'text') await ensureFont(n.font); }
+  let labelPaths: Map<string, SubPath[]> | undefined;
+  if (opts.outlineText) { labelPaths = await outlineLabels(doc, roots); doc = await outlineText(doc, roots); }
+  else for (const id of roots.flatMap(r => [r, ...descendants(doc, r)])) { const n = doc.nodes[id]; if (n?.type === 'text') await ensureFont(n.font); if (hasLabel(n)) await ensureFont(n.label.font); }
   const box = opts.clip ? snapOut(opts.clip) : exportBounds(doc, roots);
 
   const data = new Map<string, string>();
@@ -128,7 +153,7 @@ export async function exportSvg(doc: Doc, pageId: string, ids: string[] | null, 
     return s;
   };
   const defs: VEl[] = [];
-  const ctx = { assetUrl: (k: string) => data.get(k) ?? '', ref };
+  const ctx = { assetUrl: (k: string) => data.get(k) ?? '', ref, labelPaths };
   const decorate = (n: Node, attrs: Record<string, unknown>) => { attrs.id = ref(n.id); };
 
   // roots may live in different (transformed) groups: bring each into page space

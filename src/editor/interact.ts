@@ -5,9 +5,12 @@ import { worldBounds, worldBoundsOf, worldMatrix } from '../core/bounds.ts';
 import { duplicateNodes, insertNodes, normalizePath, removeNodes, setNode, topMost, transformWorld, translateWorld } from '../core/ops.ts';
 import { layoutText } from '../core/text.ts';
 import { lockAspect, rememberDuplicate } from './extras.ts';
-import { connectorDown, connectorEndAt, connectorEndDown, connectorHover, soleConnector } from './connect.ts';
+import { connectorDown, connectorEndAt, connectorEndDown, connectorHover, connectorRunAt, connectorRunDown, soleConnector } from './connect.ts';
+import { isConnector } from '../core/connector.ts';
 import { cropDown, cropEdit, cropHover, enterCrop, exitCrop } from './crop.ts';
 import { defaultFamily } from './fonts.ts';
+import { hasLabel } from '../core/label.ts';
+import { endLabelEdit, labelEdit, newLabel, startLabelEdit } from './label.ts';
 import { handleDown, handleHover } from './handles.ts';
 import type { DragOp } from './pathtool.ts';
 import { enterPathEdit, pathDown, pathHover, penDown, penHover } from './pathtool.ts';
@@ -256,7 +259,7 @@ function startRotate(e: PointerEvent, f: Frame): DragOp {
 
 // ---------------------------------------------------------------- shape creation
 
-function startCreate(e: PointerEvent, kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'slice'): DragOp {
+function startCreate(e: PointerEvent, kind: 'rect' | 'ellipse' | 'polygon' | 'star' | 'line' | 'slice' | 'box'): DragOp {
   const base = doc.value;
   const container = scopeId.value;
   const targets = prefs.snapObjects.value ? collectTargets(base, container, new Set(), viewportWorld()) : [];
@@ -284,6 +287,7 @@ function startCreate(e: PointerEvent, kind: 'rect' | 'ellipse' | 'polygon' | 'st
     if (ev.shiftKey) { const s = Math.max(Math.abs(dx), Math.abs(dy)); dx = Math.sign(dx || 1) * s; dy = Math.sign(dy || 1) * s; }
     const box = ev.altKey ? { x: a.x - Math.abs(dx), y: a.y - Math.abs(dy), w: Math.abs(dx) * 2, h: Math.abs(dy) * 2 } : normBox(a, { x: a.x + dx, y: a.y + dy });
     const common = { ...defaults, id, parent: container, transform: mul(Pinv, translate(box.x, box.y)), fills: [solid(DEFAULT_FILL)], w: Math.max(box.w, 0.01), h: Math.max(box.h, 0.01) };
+    if (kind === 'box') return { ...common, type: 'rect', name: 'Box', radii: [8, 8, 8, 8], fills: [solid({ r: 1, g: 1, b: 1, a: 1 })], label: newLabel() };
     if (kind === 'slice') return { ...common, type: 'rect', name: 'Slice', radii: [0, 0, 0, 0], fills: [], slice: true };
     if (kind === 'rect') return { ...common, type: 'rect', name: 'Rectangle', radii: [0, 0, 0, 0] };
     if (kind === 'ellipse') return { ...common, type: 'ellipse', name: 'Ellipse' };
@@ -304,10 +308,11 @@ function startCreate(e: PointerEvent, kind: 'rect' | 'ellipse' | 'polygon' | 'st
     },
     up(ev) {
       ov.guides = []; ov.label = null;
-      if (!started) put(build(p0, { x: p0.x + 100, y: p0.y + (kind === 'line' ? 0 : 100) }, { ...ev, shiftKey: false, altKey: false } as PointerEvent));
+      if (!started) put(build(p0, { x: p0.x + (kind === 'box' ? 160 : 100), y: p0.y + (kind === 'line' ? 0 : kind === 'box' ? 72 : 100) }, { ...ev, shiftKey: false, altKey: false } as PointerEvent));
       commit();
       select([id]);
       tool.value = 'move';
+      if (kind === 'box') startLabelEdit(id); // a new box is there to be written in
       redraw();
     },
     cancel() { ov.guides = []; ov.label = null; revert(); },
@@ -401,12 +406,15 @@ function moveToolDown(e: PointerEvent, dbl: boolean): DragOp | null {
       const inner = hitNode(e, false);
       select(inner ? [inner.id] : []);
     } else if (n.type === 'text') startTextEdit(hit.id);
+    else if (hasLabel(n)) startLabelEdit(hit.id);
     // an image is cropped; its outline is still editable with Enter
-    else if (!enterCrop(hit.id)) enterPathEdit(hit.id);
+    else if (enterCrop(hit.id)) { /* cropping */ }
+    // a connector is shaped by its ends and runs, never by its raw points (Enter still gets at them)
+    else if (!isConnector(n)) enterPathEdit(hit.id);
     return null;
   }
 
-  const special = connectorEndDown(e) ?? handleDown(s);
+  const special = connectorEndDown(e) ?? connectorRunDown(e) ?? handleDown(s);
   if (special) return special;
   // a connector is shaped by what it is attached to, not by a resize box
   if (f && !soleConnector() && !f.ids.every(id => doc.value.nodes[id].locked)) {
@@ -417,6 +425,11 @@ function moveToolDown(e: PointerEvent, dbl: boolean): DragOp | null {
   const hit = hitNode(e, deep);
   if (hit) {
     const sel = selection.value;
+    // an attached connector is not moved by its line: dragging a run shifts that run
+    if (!e.shiftKey && !deep && isConnector(doc.value.nodes[hit.id])) {
+      const op = connectorRunDown(e, hit.id);
+      if (op) { scope.value = hit.scope; return op; }
+    }
     if (e.shiftKey) {
       if (sel.includes(hit.id)) { select(sel.filter(x => x !== hit.id)); return null; }
       select([...sel, hit.id]);
@@ -445,6 +458,7 @@ function onDown(e: PointerEvent) {
   const el = stage.el!;
   if (e.target instanceof HTMLTextAreaElement) return;
   if (textEdit.value) { endTextEdit(); if (tool.value === 'text') tool.value = 'move'; }
+  if (labelEdit.value) endLabelEdit();
   (document.activeElement as HTMLElement | null)?.blur?.();
   const now = performance.now();
   const dbl = e.button === 0 && now - lastDown.t < 350 && Math.hypot(e.clientX - lastDown.x, e.clientY - lastDown.y) < 5;
@@ -461,7 +475,7 @@ function onDown(e: PointerEvent) {
       case 'bend': if (pathEdit.value) op = pathDown(e, dbl); else tool.value = 'move'; break;
       case 'text': op = startText(e); break;
       case 'connector': pathEdit.value = null; op = connectorDown(e); break;
-      case 'rect': case 'ellipse': case 'polygon': case 'star': case 'line': case 'slice':
+      case 'rect': case 'ellipse': case 'polygon': case 'star': case 'line': case 'slice': case 'box':
         pathEdit.value = null;
         op = startCreate(e, tool.value); break;
     }
@@ -488,6 +502,8 @@ function onMove(e: PointerEvent) {
   if (cropEdit.value) { el.style.cursor = cropHover(e); if (hover.value) hover.value = null; return; }
   if (handleHover(eventScreen(e))) { el.style.cursor = 'pointer'; if (hover.value) hover.value = null; return; }
   if (connectorEndAt(eventScreen(e))) { el.style.cursor = 'pointer'; if (hover.value) hover.value = null; return; }
+  const run = connectorRunAt(eventScreen(e));
+  if (run) { el.style.cursor = run.o === 'h' ? 'ns-resize' : 'ew-resize'; if (hover.value) hover.value = null; return; }
   const f = soleConnector() ? null : selectionFrame();
   const h = f && hitHandle(f, eventScreen(e));
   if (f && h) { el.style.cursor = handleCursor(f, h); if (hover.value) hover.value = null; return; }

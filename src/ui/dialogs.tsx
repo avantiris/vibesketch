@@ -112,7 +112,8 @@ function Field(p: { label: string; value: string; onInput: (v: string) => void; 
 
 const redirectUri = () => new URL('oauth.html', document.baseURI).href;
 const corsRule = () => JSON.stringify([{ AllowedOrigins: [location.origin], AllowedMethods: ['GET', 'PUT', 'DELETE', 'HEAD'], AllowedHeaders: ['*'], ExposeHeaders: ['ETag', 'x-amz-meta-mtime'] }], null, 2);
-const BUILT_IN_CLIENT = (import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '';
+/** the host's own Google client ID (see .env): with it, connecting Drive is one click */
+const BUILT_IN_CLIENT = ((import.meta.env?.VITE_GOOGLE_CLIENT_ID as string | undefined) ?? '').trim();
 
 function RemoteForm({ initial, onDone }: { initial: RemoteStatus | { type: 's3' | 'gdrive' }; onDone: () => void }) {
   const existing = 'id' in initial ? initial : null;
@@ -175,10 +176,11 @@ function RemoteForm({ initial, onDone }: { initial: RemoteStatus | { type: 's3' 
           <pre>{corsRule()}</pre>
         </details>
       </>) : (<>
-        <Field label="Google OAuth client ID" value={f.clientId} onInput={set('clientId')} placeholder="1234567890-abc.apps.googleusercontent.com" />
-        <Field label="Drive folder" value={f.folderName} onInput={set('folderName')} />
-        <details class="help" open={!f.clientId}>
-          <summary>Where the client ID comes from</summary>
+        <Field label="Drive folder" value={f.folderName} onInput={set('folderName')} hint="Projects are kept in this folder of your Drive. The app can only see files it created itself." />
+        {BUILT_IN_CLIENT && <p class="dim">Click <b>Authorize Google Drive</b>: Google asks which account to use and whether this app may keep its own files in your Drive. Nothing else is needed.</p>}
+        <details class="help" open={!BUILT_IN_CLIENT && !f.clientId}>
+          <summary>{BUILT_IN_CLIENT ? 'Use a Google client ID of your own instead' : 'This copy of the app has no Google client ID: use your own'}</summary>
+          <Field label="Google OAuth client ID" value={f.clientId} onInput={set('clientId')} placeholder="1234567890-abc.apps.googleusercontent.com" />
           <p class="dim">Google only lets registered apps use Drive. In the Google Cloud console enable the Drive API and create an OAuth client ID of type <b>Web application</b> with this authorised redirect URI and JavaScript origin, then paste its client ID above. Use the same client ID on every device. The app can only see files it created itself.</p>
           <pre>{`Redirect URI:      ${redirectUri()}\nJavaScript origin: ${location.origin}`}</pre>
           <p class="dim">Google signs you in for about an hour at a time; when that runs out the cloud icon shows “Not connected” and one click reconnects.</p>
@@ -188,8 +190,8 @@ function RemoteForm({ initial, onDone }: { initial: RemoteStatus | { type: 's3' 
       <div class="row end">
         <button type="button" class="btn" disabled={busy} onClick={onDone}>{msg?.ok ? 'Close' : 'Cancel'}</button>
         {type === 's3' ? <button type="button" class="btn" disabled={busy} onClick={() => void save('test')}>Save &amp; test</button>
-          : <button type="button" class="btn" disabled={busy || !f.clientId.trim()} onClick={connect}>Save &amp; connect Google…</button>}
-        <button type="button" class="btn primary" disabled={busy} onClick={() => void save()}>Save</button>
+          : <button type="button" class="btn primary" disabled={busy || !f.clientId.trim()} onClick={connect}>Authorize Google Drive</button>}
+        <button type="button" class={type === 's3' ? 'btn primary' : 'btn'} disabled={busy} onClick={() => void save()}>Save</button>
       </div>
     </div>
   );
@@ -199,6 +201,15 @@ export function SyncDialog({ onClose }: { onClose: () => void }) {
   const [editing, setEditing] = useState<RemoteStatus | { type: 's3' | 'gdrive' } | null>(null);
   const m = syncManager();
   const act = (fn: () => Promise<unknown>) => { void fn().catch(e => toast(errText(e), 'error')); };
+  // with the host's client ID there is nothing to fill in: make the remote and go straight to Google
+  const authorizeDrive = () => {
+    if (!m) return;
+    const id = `gdrive-${Math.random().toString(36).slice(2, 8)}`;
+    act(() => m.putRemote(id, { type: 'gdrive', name: 'Google Drive', enabled: true, clientId: BUILT_IN_CLIENT, folderName: 'VibeSketch' })
+      .then(() => m.connectGdrive(id))
+      .then(() => toast('Connected to Google Drive')));
+  };
+  const hasDrive = remotes.value.some(r => r.type === 'gdrive');
   return (
     <Dialog title="Sync" onClose={onClose} width={600}>
       {!m ? <div class="empty">Storage is not ready yet.</div> : editing ? <RemoteForm initial={editing} onDone={() => setEditing(null)} /> : (<>
@@ -224,7 +235,9 @@ export function SyncDialog({ onClose }: { onClose: () => void }) {
         </div>
         <div class="row end">
           <button type="button" class="btn" onClick={() => setEditing({ type: 's3' })}>Add S3 bucket</button>
-          <button type="button" class="btn" onClick={() => setEditing({ type: 'gdrive' })}>Add Google Drive</button>
+          {BUILT_IN_CLIENT && !hasDrive
+            ? <button type="button" class="btn primary" title="Google asks which account to use; projects go into a “VibeSketch” folder in your Drive" onClick={authorizeDrive}>Authorize Google Drive</button>
+            : <button type="button" class="btn" onClick={() => setEditing({ type: 'gdrive' })}>Add Google Drive</button>}
         </div>
       </>)}
     </Dialog>

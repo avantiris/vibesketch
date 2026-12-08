@@ -23,7 +23,7 @@ export const ov = {
   /** small text next to the cursor (sizes, angles) */
   label: null as string | null,
   /** connector tool / end drag: the layer an end would attach to, and the chosen side */
-  connect: null as { box: Box; side: Side | 'auto' } | null,
+  connect: null as { box: Box; side: Side | 'auto'; at?: number } | null,
 };
 export const overlayTick = signal(0);
 export const redraw = () => { overlayTick.value++; };
