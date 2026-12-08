@@ -78,10 +78,7 @@ dialog shows the exact JSON:
    "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag", "x-amz-meta-mtime"] }]
 ```
 
-**Google Drive** is one click (*Authorize Google Drive*) when the site was built with a Google
-client ID. That is a one-time step for whoever hosts it, described in `.env`: the ID goes into
-that file, is not a secret, and only works from the addresses registered for it. Without one,
-each user needs a client ID of their own, since Google only lets registered apps use
+**Google Drive** needs a Google OAuth client ID, since Google only lets registered apps use
 Drive: Google Cloud console → enable the Drive API → OAuth client ID of type *Web application*
 with `https://your.host/oauth.html` as authorised redirect URI and `https://your.host` as
 JavaScript origin. Each user can paste their own client ID, or the host can bake one in at
